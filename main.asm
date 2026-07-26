@@ -13,10 +13,10 @@ KBD_STAT       = $C003
 SEED       = $20    ; Pseudo-Random Number Generator Seed
 NUM1       = $21    ; First operand
 NUM2       = $22    ; Second operand
-OP_TYPE    = $23    ; 0 = Addition, 1 = Subtraction
+OP_TYPE    = $23    ; 0=Add, 1=Sub, 2=Mul, 3=Div
 EXPECTED   = $24    ; Expected correct answer
 USER_ANS   = $25    ; Answer parsed from user input
-OP_CHAR    = $26    ; ASCII char of the operation (+ or -)
+OP_CHAR    = $26    ; ASCII char of the operation (+, -, *, /)
 INPUT_BUF  = $27    ; 3-byte buffer for string input (up to $29)
 
 .segment "CODE"
@@ -61,6 +61,10 @@ _WaitMenuRel:
     BEQ _SelAdd
     CMP #'S'
     BEQ _SelSub
+    CMP #'M'
+    BEQ _SelMul
+    CMP #'D'
+    BEQ _SelDiv
     CMP #'Q'
     BEQ _SelQuit
     JMP MENU           ; Invalid key, re-draw menu
@@ -75,6 +79,16 @@ _SelSub:
     STA OP_TYPE
     JMP PlayLoop
 
+_SelMul:
+    LDA #2
+    STA OP_TYPE
+    JMP PlayLoop
+    
+_SelDiv:
+    LDA #3
+    STA OP_TYPE
+    JMP PlayLoop
+
 _SelQuit:
     JSR SYS_CLEAR_VRAM
     RTS                ; Return to the BIOS REPL
@@ -85,18 +99,28 @@ _SelQuit:
 PlayLoop:
     JSR SYS_CLEAR_VRAM
 
-    ; Generate operands
+    ; Generate operands (0-9)
     JSR RANDOM_0_9
     STA NUM1
     JSR RANDOM_0_9
     STA NUM2
 
-    ; Check operation type
+    ; Route to the correct operation
     LDA OP_TYPE
-    BEQ DoAddition
+    CMP #0
+    BEQ _JmpAdd
+    CMP #1
+    BEQ _JmpSub
+    CMP #2
+    BEQ _JmpMul
+    JMP DoDivision     ; If 3, do Division
+
+_JmpAdd: JMP DoAddition
+_JmpSub: JMP DoSubtraction
+_JmpMul: JMP DoMultiplication
 
 DoSubtraction:
-    ; For subtraction, ensure NUM1 >= NUM2 so answers are positive
+    ; Ensure NUM1 >= NUM2 so answers are positive
     LDA NUM1
     CMP NUM2
     BCS SubNoSwap
@@ -121,25 +145,82 @@ DoAddition:
     STA EXPECTED
     LDA #'+'
     STA OP_CHAR
+    JMP PrintEq
+
+DoMultiplication:
+    LDA #0
+    LDX NUM1
+    BEQ MulDone        ; If NUM1 is 0, answer is 0
+MulLoop:
+    CLC
+    ADC NUM2           ; Accumulate NUM2
+    DEX                ; Decrement NUM1 counter
+    BNE MulLoop        ; Repeat until X is 0
+MulDone:
+    STA EXPECTED
+    LDA #'*'
+    STA OP_CHAR
+    JMP PrintEq
+
+DoDivision:
+    ; Ensure we don't divide by zero
+    LDA NUM2
+    BNE DivNoZero
+    INC NUM2           ; If NUM2 is 0, bump it to 1
+DivNoZero:
+    ; Create a clean dividend by multiplying NUM1 and NUM2
+    LDA #0
+    LDX NUM1
+    BEQ DivMulDone
+DivMulLoop:
+    CLC
+    ADC NUM2
+    DEX
+    BNE DivMulLoop
+DivMulDone:
+    ; A now holds NUM1 * NUM2 (max 81)
+    LDX NUM1
+    STX EXPECTED       ; The expected answer is the original NUM1
+    STA NUM1           ; NUM1 becomes the new Dividend
+    
+    LDA #'/'
+    STA OP_CHAR
+    JMP PrintEq
 
 PrintEq:
-    ; Print "NUM1"
+    ; Print NUM1 (Handles up to 99 via repeated subtraction of 10)
     LDA NUM1
+    LDX #0
+Div10Loop:
+    CMP #10
+    BCC PrintTens
+    SEC
+    SBC #10
+    INX                ; X tracks the 'tens' digit
+    JMP Div10Loop
+PrintTens:
+    PHA                ; Save the remainder (units digit)
+    CPX #0
+    BEQ SkipTens       ; Don't print a leading zero
+    TXA
+    CLC
+    ADC #'0'
+    JSR SYS_PRINT_CHAR
+SkipTens:
+    PLA                ; Restore units digit
     CLC
     ADC #'0'
     JSR SYS_PRINT_CHAR
 
+    ; Print " OP "
     LDA #' '
     JSR SYS_PRINT_CHAR
-
-    ; Print "+" or "-"
     LDA OP_CHAR
     JSR SYS_PRINT_CHAR
-
     LDA #' '
     JSR SYS_PRINT_CHAR
 
-    ; Print "NUM2"
+    ; Print NUM2 (always 0-9)
     LDA NUM2
     CLC
     ADC #'0'
@@ -150,7 +231,7 @@ PrintEq:
     LDY #>MSG_EQUALS
     JSR SYS_PRINT_STR
 
-    ; Read User Input (Max 2 chars: e.g. "18")
+    ; Read User Input (Max 2 chars: e.g. "18" or "81")
     LDA #<INPUT_BUF
     LDY #>INPUT_BUF
     LDX #2             
@@ -258,7 +339,7 @@ _ModDone:
 ; ---------------------------------------------------------
 ; Data Strings
 ; ---------------------------------------------------------
-MSG_MENU:   .asciiz "QUIZ: (A)DD (S)UB (Q)UIT"
+MSG_MENU:   .asciiz "QUIZ: (A)DD (S)UB (M)UL (D)IV"
 MSG_INST:   .asciiz "(EMPTY ANSWER TO GO BACK)"
 MSG_EQUALS: .asciiz " = "
 MSG_CORRECT:.asciiz "CORRECT!"
